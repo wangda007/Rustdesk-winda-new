@@ -364,7 +364,15 @@ pub fn get_options() -> String {
 
 #[inline]
 pub fn test_if_valid_server(host: String, test_with_proxy: bool) -> String {
-    hbb_common::socket_client::test_if_valid_server(&host, test_with_proxy)
+    // ID 服务器支持填多个地址（`,` `;` 或空白分隔）：逐个校验，返回第一个错误。
+    // 只填一个地址时与原来完全一致。
+    for h in Config::parse_rendezvous_servers(&host) {
+        let err = hbb_common::socket_client::test_if_valid_server(&h, test_with_proxy);
+        if !err.is_empty() {
+            return err;
+        }
+    }
+    "".to_owned()
 }
 
 #[inline]

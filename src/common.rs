@@ -1248,7 +1248,11 @@ pub fn get_custom_rendezvous_server(custom: String) -> String {
         }
     }
     if !custom.is_empty() {
-        return custom;
+        // 填了多个地址时按第一个推导 API 服务器、端口等（这些只接受单个地址）
+        return Config::parse_rendezvous_servers(&custom)
+            .into_iter()
+            .next()
+            .unwrap_or(custom);
     }
     if !config::PROD_RENDEZVOUS_SERVER.read().unwrap().is_empty() {
         return config::PROD_RENDEZVOUS_SERVER.read().unwrap().clone();
@@ -2304,10 +2308,13 @@ async fn key_exchange(conn: &mut Stream, key: &str, log_on_success: bool) -> Res
                             .map_err(|_| anyhow!("Signature mismatch in key exchange"))?;
                         let their_pk_b = get_pk(&their_pk_b)
                             .context("Wrong their public length in key exchange")?;
-                        // The signed X25519 high bit marks servers that sign their parameters.
-                        // X25519 ignores that bit, so old clients use the key unchanged; keep
-                        // the bytes as signed, since the transcript and KxParams carry them so.
-                        if their_pk_b[31] & 0x80 != 0 || !ex.signed_params.is_empty() {
+                        // 去除官方对“签名握手参数”的强制要求：自建/旧版 hbbs 不发送 signed_params，
+                        // 而 X25519 临时公钥最高位是随机的，把它当作“服务器会签名参数”的标记会让
+                        // 约一半的 TCP 连接报 Missing or invalid signed key exchange parameters
+                        // （开了 ws 走 wss 直接跳过这里，所以只有不开 ws 时才会断）。
+                        // 这里只在服务器自己声明 version > 0 或带来 signed_params 时才校验签名参数，
+                        // 其余按旧版 v0 握手继续；公钥签名本身仍然校验，客户端之间的端到端加密不受影响。
+                        if !ex.signed_params.is_empty() || ex.version > 0 {
                             let params = sign::verify(&ex.signed_params, &rs_pk)
                                 .ok()
                                 .and_then(|signed| {
@@ -2441,7 +2448,10 @@ pub fn create_symmetric_key_msg(their_pk_b: [u8; 32]) -> (Bytes, Bytes, secretbo
 
 #[inline]
 pub fn using_public_server() -> bool {
-    crate::get_custom_rendezvous_server(get_option("custom-rendezvous-server")).is_empty()
+    // 本版本写死自建 ID 服务器，永远不是官方公共服务器。直接返回 false，
+    // 解除官方只对“公共服务器”施加的限制：自定义画质 >100、自定义帧率 >30 的钳制，
+    // 以及主界面上“请配置你的服务器”引导（用户已经没有该配置入口）。
+    false
 }
 
 pub struct ThrottledInterval {
@@ -3411,9 +3421,11 @@ mod tests {
                 let (key, sk) = server_key();
                 let host = rendezvous_stub(move |mut s| async move {
                     let (mut eph_pk, eph_sk) = box_::gen_keypair();
+                    // 新版服务器用临时公钥最高位标记“我会签名握手参数”，旧版服务器的这一位是随机的。
+                    // 这里固定置位，保证“最高位为 1 的旧版服务器”也在覆盖范围内。
+                    eph_pk.0[31] |= 0x80;
                     let mut msg = RendezvousMessage::new();
                     let ex = if signed {
-                        eph_pk.0[31] |= 0x80;
                         signed_key_exchange(&eph_pk, &sk, advertised)
                     } else {
                         KeyExchange {
@@ -3491,9 +3503,10 @@ mod tests {
         eph_pk.0[31] |= 0x80;
         let (other_pk, _) = box_::gen_keypair();
         let (_, other_sk) = sign::gen_keypair();
+        // “去掉 version 和签名参数”不再算错误：那正是旧版/自建 hbbs 的形状，
+        // 见 test_secure_tcp_legacy_and_signed_servers_exchange_application_data 的 (0, false) 分支。
         for case in [
             "missing_signature",
-            "stripped_version_and_signature",
             "cleared_marker_and_stripped_fields",
             "lowered_version",
             "raised_version",
@@ -3507,10 +3520,6 @@ mod tests {
             let mut ex = signed_key_exchange(&eph_pk, &sk, 1);
             match case {
                 "missing_signature" => ex.signed_params = Bytes::new(),
-                "stripped_version_and_signature" => {
-                    ex.signed_params = Bytes::new();
-                    ex.version = 0;
-                }
                 "cleared_marker_and_stripped_fields" => {
                     let mut signed_pk = ex.keys[0].to_vec();
                     *signed_pk.last_mut().unwrap() &= 0x7f;

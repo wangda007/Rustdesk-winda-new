@@ -1064,35 +1064,49 @@ impl Config {
                 .next()
                 .unwrap_or_default();
         }
+        // 填了多个地址时取第一个，只填一个时结果不变
+        rendezvous_server = Self::parse_rendezvous_servers(&rendezvous_server)
+            .into_iter()
+            .next()
+            .unwrap_or_default();
         if !rendezvous_server.contains(':') {
             rendezvous_server = format!("{rendezvous_server}:{RENDEZVOUS_PORT}");
         }
         rendezvous_server
     }
 
-    pub fn get_rendezvous_servers() -> Vec<String> {
-        let s = EXE_RENDEZVOUS_SERVER.read().unwrap().clone();
-        if !s.is_empty() {
-            return vec![s];
+    /// 把用户填写的 ID 服务器拆成列表：`,` `;` 或空白分隔，按书写顺序优先，重复地址只保留一次。
+    /// 只填一个地址时返回单个元素，调用方行为不变。
+    pub fn parse_rendezvous_servers(s: &str) -> Vec<String> {
+        let mut v: Vec<String> = Vec::new();
+        for x in s.split([',', ';', ' ', '\t', '\r', '\n']) {
+            let x = x.trim();
+            if !x.is_empty() && !v.iter().any(|y| y.as_str() == x) {
+                v.push(x.to_owned());
+            }
         }
-        let s = Self::get_option("custom-rendezvous-server");
-        if !s.is_empty() {
-            return vec![s];
+        v
+    }
+
+    pub fn get_rendezvous_servers() -> Vec<String> {
+        // 去除“ID 服务器只能填一个”的限制：填了多个就全部返回，
+        // 每个地址各起一条连接由 rendezvous_mediator 负责，不需要企业版 serial。
+        let v = Self::parse_rendezvous_servers(&EXE_RENDEZVOUS_SERVER.read().unwrap());
+        if !v.is_empty() {
+            return v;
+        }
+        let v = Self::parse_rendezvous_servers(&Self::get_option("custom-rendezvous-server"));
+        if !v.is_empty() {
+            return v;
         }
         let s = PROD_RENDEZVOUS_SERVER.read().unwrap().clone();
         if !s.is_empty() {
             return vec![s];
         }
-        let serial_obsolute = CONFIG2.read().unwrap().serial > SERIAL;
-        if serial_obsolute {
-            let ss: Vec<String> = Self::get_option("rendezvous-servers")
-                .split(',')
-                .filter(|x| x.contains('.'))
-                .map(|x| x.to_owned())
-                .collect();
-            if !ss.is_empty() {
-                return ss;
-            }
+        // 去掉“多 ID 服务器需要企业版 serial”的限制：下发了 rendezvous-servers 就按书写顺序全部使用。
+        let ss = Self::parse_rendezvous_servers(&Self::get_option("rendezvous-servers"));
+        if !ss.is_empty() {
+            return ss;
         }
         return RENDEZVOUS_SERVERS.iter().map(|x| x.to_string()).collect();
     }

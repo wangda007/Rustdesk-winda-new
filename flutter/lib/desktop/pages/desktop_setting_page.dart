@@ -1831,8 +1831,9 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
   }
 
   Widget network(BuildContext context) {
-    final hideServer =
-        bind.mainGetBuildinOption(key: kOptionHideServerSetting) == 'Y';
+    // 本版本把 ID/中继服务器写死在 libs/hbb_common/src/global_config.rs，
+    // 所有平台都不再提供该配置入口（桌面、移动、Web 同一段逻辑）。
+    final hideServer = true;
     final hideProxy =
         isWeb || bind.mainGetBuildinOption(key: kOptionHideProxySetting) == 'Y';
     final hideWebSocket = isWeb ||
