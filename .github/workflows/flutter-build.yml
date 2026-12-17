@@ -882,14 +882,24 @@ jobs:
       fail-fast: false
       matrix:
         job:
-          - {
-              target: x86_64-apple-darwin,
-              os: macos-15-intel, #macos-latest or macos-14 use M1 now, https://docs.github.com/en/actions/using-github-hosted-runners/about-github-hosted-runners/about-github-hosted-runners#:~:text=14%20GB-,macos%2Dlatest%20or%20macos%2D14,-The%20macos%2Dlatestlabel
-              extra-build-args: "",
-              extra-cargo-features: "",
-              arch: x86_64,
-              vcpkg-triplet: x64-osx,
-            }
+          # Intel (x86_64) macOS dropped 2026-12-17. Homebrew stopped building bottles for
+          # "macOS on Intel x86_64" (announced 2025-08, effective 2026-09), so the
+          # "Install build runtime" step (`brew install llvm create-dmg`) no longer pours a
+          # binary: it rebuilt llvm plus 11 dependencies from source (cmake 31min, z3 31min,
+          # python 13min, openssl 6min, then llvm itself), and the job was killed at the 6h
+          # limit ("Error: The operation was canceled."). Apple dropped Intel in macOS 27 and
+          # GitHub is retiring macOS Intel runners in 2027, so this leg only gets worse.
+          # To re-enable: uncomment below, raise this job's `timeout-minutes` to 720, and stop
+          # installing llvm from Homebrew - `libs/scrap`'s bindgen only needs libclang, which
+          # Xcode ships (LIBCLANG_PATH=$(xcode-select -p)/usr/lib).
+          # - {
+          #     target: x86_64-apple-darwin,
+          #     os: macos-15-intel, #macos-latest or macos-14 use M1 now, https://docs.github.com/en/actions/using-github-hosted-runners/about-github-hosted-runners/about-github-hosted-runners#:~:text=14%20GB-,macos%2Dlatest%20or%20macos%2D14,-The%20macos%2Dlatestlabel
+          #     extra-build-args: "",
+          #     extra-cargo-features: "",
+          #     arch: x86_64,
+          #     vcpkg-triplet: x64-osx,
+          #   }
           - {
               target: aarch64-apple-darwin,
               os: macos-14,
