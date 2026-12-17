@@ -902,7 +902,16 @@ jobs:
           #   }
           - {
               target: aarch64-apple-darwin,
-              os: macos-14,
+              # Switched to `macos-latest` on 2026-12-17: asking for `macos-14` was cancelled by
+              # GitHub with "The configuration 'macos-14-arm64-us-default' is not supported" (plus
+              # an Internal server error annotation), i.e. the hosted image/label is no longer
+              # served in our region - the job never reached a build step, so no dmg was produced.
+              # In the same run, a job requesting `macos-latest` got a runner within ~2min, and
+              # `macos-latest` is Apple Silicon, which is what aarch64-apple-darwin needs.
+              # Note: `strategy.matrix` cannot read the `env` context, so the label stays a
+              # literal here. When GitHub moves `macos-latest` to something we do not want, pin
+              # the concrete label on this line instead (and expect the same drift to recur).
+              os: macos-latest,
               # extra-build-args: "--disable-flutter-texture-render", # disable this for mac, because we see a lot of users reporting flickering both on arm and x64, and we can not confirm if texture rendering has better performance if htere is no vram, https://github.com/rustdesk/rustdesk/issues/6296
               extra-build-args: "--screencapturekit",
               extra-cargo-features: ",screencapturekit",
