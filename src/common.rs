@@ -1241,6 +1241,13 @@ pub fn is_setup(name: &str) -> bool {
 }
 
 pub fn get_custom_rendezvous_server(custom: String) -> String {
+    // 本项目：ID 服务器写死在 global_config.rs，本机任何旧配置（别的客户端留下的
+    // custom-rendezvous-server、exe 文件名的 license）都不生效。
+    if let Some(forced) = hbb_common::global_config::forced_option("custom-rendezvous-server") {
+        if !forced.is_empty() {
+            return forced.to_owned();
+        }
+    }
     #[cfg(windows)]
     if let Ok(lic) = crate::platform::windows::get_license_from_exe_name() {
         if !lic.host.is_empty() {
@@ -1279,6 +1286,12 @@ pub fn get_api_server(api: String, custom: String) -> String {
 }
 
 fn get_api_server_(api: String, custom: String) -> String {
+    // 本项目：API 服务器同样写死，本机残留的 api-server 与 license 都不生效。
+    if let Some(forced) = hbb_common::global_config::forced_option("api-server") {
+        if !forced.is_empty() {
+            return forced.to_owned();
+        }
+    }
     #[cfg(windows)]
     if let Ok(lic) = crate::platform::windows::get_license_from_exe_name() {
         if !lic.api.is_empty() {
@@ -2144,6 +2157,14 @@ pub fn decode64<T: AsRef<[u8]>>(input: T) -> Result<Vec<u8>, base64::DecodeError
 }
 
 pub async fn get_key(sync: bool) -> String {
+    // 本项目：key 写死在 global_config.rs，优先于本机一切旧配置。这里以前是被残留的 option key
+    // 盖掉的（值是别家的公钥或根本解析不出来），症状就是连不上并报
+    // `invalid public key from rendezvous server` / `Key 不匹配`。
+    if let Some(forced) = hbb_common::global_config::forced_option("key") {
+        if !forced.is_empty() {
+            return forced.to_owned();
+        }
+    }
     #[cfg(windows)]
     if let Ok(lic) = crate::platform::windows::get_license_from_exe_name() {
         if !lic.key.is_empty() {
@@ -3626,5 +3647,60 @@ mod tests {
         // `decode_id_pk` is the same blob minus the fingerprint, so the field is invisible to
         // non-WebRTC handshakes.
         assert_eq!(decode_id_pk(&signed, &pk).unwrap(), (id, their_pk));
+    }
+}
+
+#[cfg(test)]
+mod locked_server_config_tests {
+    use super::*;
+    use hbb_common::{
+        config::Config,
+        global_config::{forced_option, GlobalServerConfig as G},
+    };
+
+    /// 本项目把服务配置写死了，所以它必须优先于本机已有配置：真实事故是一台装过别的客户端的机器
+    /// 留着旧的 `key`，把写死值盖掉，所有连接都报 `invalid public key from rendezvous server` /
+    /// `Key 不匹配`，而配置入口已经隐藏，用户在界面上改不回来。
+    #[tokio::test]
+    async fn test_stale_local_options_cannot_override_hardcoded_server_config() {
+        let stale_key = Config::get_option("key");
+        let stale_api = Config::get_option("api-server");
+        let stale_id = Config::get_option("custom-rendezvous-server");
+        Config::set_option("key".to_owned(), "not-a-valid-public-key".to_owned());
+        Config::set_option(
+            "api-server".to_owned(),
+            "http://192.0.2.99:9999".to_owned(),
+        );
+        Config::set_option(
+            "custom-rendezvous-server".to_owned(),
+            "192.0.2.99".to_owned(),
+        );
+
+        assert_eq!(
+            get_key(true).await,
+            G::SERVER_KEY.to_owned(),
+            "本机残留的 key 不能盖掉写死的公钥"
+        );
+        assert_eq!(
+            get_key(false).await,
+            G::SERVER_KEY.to_owned(),
+            "被控端一侧的 key 同样以写死值为准"
+        );
+        assert_eq!(
+            get_api_server("".to_owned(), "".to_owned()),
+            G::API_SERVER.to_owned(),
+            "本机残留的 api-server 不能盖掉写死的后台地址"
+        );
+        assert_eq!(
+            get_custom_rendezvous_server("192.0.2.98".to_owned()),
+            G::ID_SERVER.to_owned(),
+            "残留或临时传入的旧 ID 服务器不能盖掉写死的值"
+        );
+        // 中继写死为空 = 用 hbbs 下发的中继，这一项也要覆盖本机残留
+        assert_eq!(forced_option("relay-server"), Some(""));
+
+        Config::set_option("key".to_owned(), stale_key);
+        Config::set_option("api-server".to_owned(), stale_api);
+        Config::set_option("custom-rendezvous-server".to_owned(), stale_id);
     }
 }

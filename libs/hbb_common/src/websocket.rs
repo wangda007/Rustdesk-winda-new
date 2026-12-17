@@ -623,6 +623,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "本项目把 ID/中继/API 与 key 写死在 global_config.rs（forced_option），Config::get_rendezvous_server() 不再跟随本机 custom-rendezvous-server，本用例假设的\"用户可自配服务器\"前提已不成立；见 global_config.rs 的 test_local_stale_server_options_are_ignored"]
     fn test_check_ws() {
         let options = Config::get_options();
         // enable websocket

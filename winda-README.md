@@ -18,11 +18,59 @@
 | ID 服务器 | `81.71.14.125` | `libs/hbb_common/src/global_config.rs` → `ID_SERVER` |
 | 中继服务器 | 留空（用 hbbs 下发的中继） | 同上 → `RELAY_SERVER = ""` |
 | API 服务器 | `http://81.71.14.125:8089` | 同上 → `API_SERVER` |
-| 公钥 key | `KrwP+vz6z6m5ra6CvF4ORRsi81rSe+ySA++bCfoqtQiM=` | 同上 → `SERVER_KEY` |
+| 公钥 key | `KrwP+v6z6m5ra6CvF4ORRsi81rSe+ySA++bCfoqtQiM=` | 同上 → `SERVER_KEY` |
 
 生效链：`libs/hbb_common/src/config.rs:117-118` 由 `ID_SERVER`/`SERVER_KEY` 派生 `RENDEZVOUS_SERVERS`、`RS_PUB_KEY`；`src/common.rs` 的 `get_api_server_()` 取 `API_SERVER`。`flutter/lib/global_config.dart` 同步成同一套值（该文件目前没有被引用，只是避免两边值不一致被误用）。
 
-优先级说明：本地选项 `custom-rendezvous-server`/`relay-server`/`api-server`/`key`、Windows 的 license 文件名如果非空，仍会优先于写死值（这是官方既有逻辑）。新装机器没有这些值，直接用写死的配置。
+**写死 = 强制（本机任何旧配置都无效）**：`GlobalServerConfig::LOCK_SERVER_OPTIONS = true` 时，
+`global_config::forced_option(key)` 对 `custom-rendezvous-server` / `api-server` / `key` / `relay-server`
+四项返回编译期常量，读取这几项的地方一律以它为准，不再读本机配置，也不看 Windows 的 exe 文件名 license：
+
+| 生效点 | 文件 |
+| --- | --- |
+| 被控端注册地址 / 主控端连接目标 | `libs/hbb_common/src/config.rs` 的 `get_rendezvous_server()`、`get_rendezvous_servers()` |
+| key（握手与 licence_key 都用它） | `src/common.rs::get_key()` |
+| 后台地址（注册、审计、心跳、地址簿） | `src/common.rs::get_api_server_()` |
+| 中继 | `src/rendezvous_mediator.rs::get_relay_server()`（常量为空＝用 hbbs 下发的中继） |
+
+为什么必须强制：这台机器以前装过别的客户端，本机配置里留着旧 `key`，按官方逻辑它会盖掉写死值，
+症状就是"连不上"（`invalid public key from rendezvous server` / `Key 不匹配`）；而配置入口已经隐藏，
+用户在界面上也改不回来。`relay-server` 的常量是空串同样要覆盖，否则残留的旧中继会被误用。
+要把行为改回官方（本机配置可覆盖），只改 `LOCK_SERVER_OPTIONS = false` 一处即可。
+
+回归测试：`libs/hbb_common/src/global_config.rs`（4 项钉子 + 本机残留被忽略）、
+`src/common.rs` 的 `locked_server_config_tests`（残留 key/API/ID 都不生效）。
+
+顺带说明：`libs/hbb_common/src/websocket.rs` 的 `test_check_ws` 已标 `#[ignore]`——它假设"用户可自配
+ID 服务器"，写死之后这个前提不再成立（与本仓库把 `test_is_public_…` 标 ignore 是同样处理）。
+
+如果不想依赖强制，只想手工清干净一台旧机器的残留配置（Windows，做前请先退出客户端与被控端服务）：
+
+```powershell
+taskkill /f /im rustdesk.exe
+ren "$env:APPDATA\RustDesk" RustDesk_bak                                  # 用户配置（RustDesk2.toml 里的 key=…）
+ren "C:\ProgramData\RustDesk" RustDesk_bak                                # 被控端服务配置（若存在）
+reg export "HKCU\Software\RustDesk" "$env:USERPROFILE\Desktop\rdr-hkcu.reg" /y
+reg delete  "HKCU\Software\RustDesk" /f
+reg export "HKLM\Software\RustDesk" "$env:USERPROFILE\Desktop\rdr-hklm.reg" /y   # 安装版可能有
+reg delete  "HKLM\Software\RustDesk" /f
+# 服务与安装残留（卸载没清干净时）
+sc query RustDesk
+```
+
+另外：exe 文件名里带 `host=…`/`key=…` 或 `-licensed-…` 也会带进配置（本项目已经忽略它们），
+但为了避免误解，发布时请仍用普通文件名 `rustdesk-<版本>-<架构>.exe`。
+
+**key 怎么取、怎么核对（这次踩过坑，记下来）**：`SERVER_KEY` 必须是 hbbs 数据目录里 `id_ed25519.pub` 的内容，
+也就是 hbbs 启动日志里 `Key:` 那一行；正确长度是 **44 个字符**（base64，解码 32 字节）。上一版我按提供的字符串写死，
+结果多了一个字符（45 位，不是 4 的倍数）→ base64 解析失败 → 所有连接报
+`invalid public key from rendezvous server`（或 `Key 不匹配`），而且看不出是 key 写错了。
+现在 `libs/hbb_common/src/global_config.rs` 里加了 `cargo test` 钉子（长度/可解码/32 字节/能当 Ed25519 公钥），
+复制错会在编译测试阶段就失败。核对方法：
+
+```bash
+cat <hbbs 数据目录>/id_ed25519.pub          # 与 global_config.rs 的 SERVER_KEY 必须逐字一致
+```
 
 ### 2. 隐藏「设置 → 网络 → ID/中继服务器」入口
 

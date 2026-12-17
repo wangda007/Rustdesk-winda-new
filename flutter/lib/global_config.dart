@@ -7,5 +7,5 @@ class GlobalServerConfig {
   static const String ID_SERVER = '81.71.14.125';
   static const String RELAY_SERVER = '';
   static const String API_SERVER = 'http://81.71.14.125:8089';
-  static const String SERVER_KEY = 'KrwP+vz6z6m5ra6CvF4ORRsi81rSe+ySA++bCfoqtQiM=';
+  static const String SERVER_KEY = 'KrwP+v6z6m5ra6CvF4ORRsi81rSe+ySA++bCfoqtQiM=';
 }

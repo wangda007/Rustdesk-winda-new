@@ -1064,6 +1064,13 @@ impl Config {
                 .next()
                 .unwrap_or_default();
         }
+        // 本项目：写死的 ID 服务器优先于本机任何旧配置（含上面的 EXE license 名字与残留的
+        // custom-rendezvous-server）；判据见 global_config::forced_option。
+        if let Some(forced) = crate::global_config::forced_option("custom-rendezvous-server") {
+            if !forced.is_empty() {
+                rendezvous_server = forced.to_owned();
+            }
+        }
         // 填了多个地址时取第一个，只填一个时结果不变
         rendezvous_server = Self::parse_rendezvous_servers(&rendezvous_server)
             .into_iter()
@@ -1089,6 +1096,13 @@ impl Config {
     }
 
     pub fn get_rendezvous_servers() -> Vec<String> {
+        // 本项目：写死了 ID 服务器时，本机任何旧配置都不生效（EXE license 名字、别的客户端留下的
+        // custom-rendezvous-server 都算旧配置）。写死的值本身也支持逗号分隔的多地址。
+        if let Some(forced) = crate::global_config::forced_option("custom-rendezvous-server") {
+            if !forced.is_empty() {
+                return Self::parse_rendezvous_servers(forced);
+            }
+        }
         // 去除“ID 服务器只能填一个”的限制：填了多个就全部返回，
         // 每个地址各起一条连接由 rendezvous_mediator 负责，不需要企业版 serial。
         let v = Self::parse_rendezvous_servers(&EXE_RENDEZVOUS_SERVER.read().unwrap());

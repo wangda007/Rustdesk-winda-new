@@ -1319,7 +1319,12 @@ impl RendezvousMediator {
     }
 
     fn get_relay_server(&self, provided_by_rendezvous_server: String) -> String {
-        let mut relay_server = Config::get_option("relay-server");
+        // 本项目：RELAY_SERVER 写死为空就是刻意"用 hbbs 下发的中继"，所以本机残留的 relay-server
+        // 也要忽略（forced_option 对这一项返回 Some("")，正是这个意思）。
+        let mut relay_server = match hbb_common::global_config::forced_option("relay-server") {
+            Some(forced) => forced.to_owned(),
+            None => Config::get_option("relay-server"),
+        };
         if relay_server.is_empty() {
             relay_server = provided_by_rendezvous_server;
         }
