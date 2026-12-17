@@ -204,6 +204,30 @@ jobs:
         with:
           version: ${{ env.LLVM_VERSION }}
 
+      # The pinned subosito/flutter-action extracts the Windows SDK archive with `unzip`
+      # (its setup.sh: `unzip -q -o "$archive_local" -d "$EXTRACT_PATH"`), and current Windows
+      # runner images no longer ship `unzip`. That script has no `set -e`, so after the failed
+      # unzip it still writes FLUTTER_ROOT/PUB_CACHE to GITHUB_ENV and the bin dirs to
+      # GITHUB_PATH and exits 0: the step turns GREEN with an empty SDK dir, and the next step
+      # dies with "flutter is not recognized" (or "update_dart_sdk.ps1 is not recognized" on the
+      # arm64 leg). Provide the tool here, and fail loudly when we cannot.
+      - name: Ensure unzip is available (the Flutter action needs it on Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          if command -v unzip >/dev/null 2>&1; then
+            echo "unzip present: $(command -v unzip)"
+          elif command -v choco >/dev/null 2>&1; then
+            choco install -y --no-progress unzip
+            if ! command -v unzip >/dev/null 2>&1; then
+              echo "::error::unzip is still missing after installing it with chocolatey"
+              exit 1
+            fi
+          else
+            echo "::error::neither unzip nor choco is available on this runner, so the Flutter SDK cannot be extracted"
+            exit 1
+          fi
+
       - name: Install flutter
         id: flutter
         # arm64 builds with FLUTTER_WINDOWS_ARM_VERSION (>=3.44); x64 stays on FLUTTER_VERSION.
