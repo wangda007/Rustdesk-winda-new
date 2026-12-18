@@ -84,6 +84,7 @@ cat <hbbs 数据目录>/id_ed25519.pub          # 与 global_config.rs 的 SERVE
 | 位置 | 原行为（官方限制） | 现行为 |
 | --- | --- | --- |
 | `src/common.rs` `key_exchange()` | 服务器只要 X25519 临时公钥最高位为 1 就强制要求 `signed_params`，自建/旧版 hbbs 没有 → 报 `Missing or invalid signed key exchange parameters`，随机约一半 TCP 连接失败；开着 WebSocket（wss 会跳过这段）反而能连 | 只在服务器自己声明 `version > 0` 或带来 `signed_params` 时才校验签名参数，其余按旧版 v0 握手继续。公钥签名照旧校验，两个客户端之间的端到端加密不受影响 |
+| `src/common.rs` `key_exchange()` 等服务器主动发的第一条消息 | 用的是 `READ_TIMEOUT`(18s)。本项目在用的 rustdesk-server 1.1.x 里**完全没有 KeyExchange 这条代码路径**（`grep KeyExchange` 在 rustdesk-server 的 src 下零命中，hbbs 和 hbbr 都不会发），于是 TCP 连上后永远等不到 → 每条连接先卡满 18 秒再失败：`Failed to secure tcp: deadline has elapsed`；勾上 WebSocket 就正常（wss 已加密，`secure_tcp_impl` 上面直接返回） | 只等一个很短的宽限期 `KX_FIRST_MSG_TIMEOUT_MS`（默认 3s，写在代码里并注释了原因），等不到就与"服务器先发了别的/连接已断开"同等处理：按旧版明文继续。WebRTC 那条路保持严格（不能把 offer 明文发出去，自动降级成普通打洞，行为与之前一致）。以后换成支持握手的新服务端，这段只会等几十毫秒，不会误伤 |
 | `src/common.rs` `using_public_server()` | 没填自定义 ID 服务器＝“在用官方公共服务器”，于是：自定义画质 >100 被压到 50、自定义帧率 >30 被压到 30（`src/client.rs:3378`）、主界面提示“请配置你的服务器” | 恒为 `false`（本版本写死自建服务器），上述钳制与引导都不再出现；设备列表在线刷新按自建节奏（6s） |
 | `libs/hbb_common/src/config.rs` `get_rendezvous_servers()` | `custom-rendezvous-server` 只能填一个地址；多地址列表要企业版 `serial > 3` 才生效 | 一个输入里可用 `,` `;` 空格 换行分隔填多个地址，按书写顺序全部使用（`rendezvous_mediator` 本来就给每个地址各起一条连接）；`rendezvous-servers` 不再需要企业版 serial |
 | `src/ui_interface.rs` `test_if_valid_server()` | 整串做一次 DNS 解析，填多个地址必然报“无效”（os error 11001） | 逐个地址校验，返回第一个错误；只填一个地址时与原来完全一致 |
@@ -94,15 +95,15 @@ cat <hbbs 数据目录>/id_ed25519.pub          # 与 global_config.rs 的 SERVE
 ### 4. 怎么验证
 
 - 本地已做（Windows MSVC，cargo 1.75，default features）：
-  - `cargo test --lib "common::tests::test_secure_tcp"` → 3 passed；其中 legacy 分支现在固定“临时公钥最高位 = 1 且没有 signed_params”，正是原来会失败、现在必须通过的场景；`missing_signature`、`lowered_version` 等仍必须被拒绝。
-  - 根 crate 与 `hbb_common` 全量编译通过（`cargo check` / 测试构建）。
+  - `cargo test --lib "common::tests::test_secure_tcp"` → 通过。覆盖：legacy 分支固定"临时公钥最高位 = 1 且没有 signed_params"（原来会失败）；`missing_signature`、`lowered_version` 等仍必须被拒绝；**服务器完全不发 KeyExchange 时 `secure_tcp` 不报错且不等满 18 秒**（`test_secure_tcp_tolerates_a_server_that_never_sends_the_exchange`），而 `secure_tcp_required`（WebRTC）仍然拒绝。
+  - 写死配置：`cargo test -p hbb_common --lib -- global_config::` → 4 passed（key 合法性、地址合法性、本机残留被忽略、`forced_option` 覆盖面）；`cargo test --lib locked_server_config` → 1 passed（残留 key/API/ID 都不生效）。
+  - 根 crate 与 `hbb_common` 全量编译通过（`cargo check` / 测试构建）；`cargo test -p hbb_common --lib` → 108 passed / 1 ignored（那条 `test_check_ws` 的前提是"用户可自配服务器"，写死后不再成立，按本仓库既有做法标 `#[ignore]` 并写明原因）。
 - 本地未做：本机没有 `pub get` 产物、也没有 gitignored 的 bridge 生成物，Dart 侧未做本地分析；全平台构建仍按现有流程 `git tag` 触发 GitHub Action。`flutter-build.yml` 的 Windows/macOS 作业会跑 `cargo test --lib`（含上面这三个用例），各平台编译的是同一份代码。
 - 真机回归建议：① 登录自建后台、**不开** WebSocket，连续连接 10 次以上（以前会随机失败）；② 用策略/深链下发多个 ID 地址，确认两台设备都能注册上线；③ 检查设置里已经没有 ID/中继服务器入口，且连接地址正确。
 
 ### 5. 已知边界（本次没改，需要时再说）
 
-- 自建后台若在 strategy 的 `config_options` 里下发 `custom-rendezvous-server` / `relay-server` / `api-server` / `key`，会覆盖客户端写死值（`src/hbbs_http/sync.rs` 的 `handle_config_options`，官方行为）。
-- 老机器上已存在的本地选项（例如以前部署写入的 `key`）优先于写死值；清配置或新装即为写死值。
+- 后台仍可能往本机写入这几项（`src/hbbs_http/sync.rs` 的 `handle_config_options`），但**已经不影响行为**：`GlobalServerConfig::LOCK_SERVER_OPTIONS = true` 时这几项一律以编译期常量为准（`global_config::forced_option`），写和读分离。
 - 自定义 `websocket-port` 只匹配“单个”已配置服务器（`libs/hbb_common/src/websocket.rs`），多 ID + 自定义 ws 端口属已知限制。
-- 开 WebSocket 时对域名端点用 `ws://` 还是 `wss://` 取决于本地 `api-server` 选项是否 https；当前用 IP + http 后台，现状正确，未动。
+- 开 WebSocket 时对**域名**端点用 `ws://` 还是 `wss://` 仍取决于本机 `api-server` 选项是否是 https（`libs/hbb_common/src/websocket.rs` 直接读原始 option，没走写死的解析）；我们的 ID 服务器是 IP，走 `ws://`，与当前部署一致，所以未动。如果以后改成域名 + https 反代，需要一起调整这里。
 - 自动更新检查本 fork 已关闭（`src/common.rs` `check_software_update()` 直接返回），更新源仍是官方 `api.rustdesk.com`；若要自建更新源需另开一次改动。

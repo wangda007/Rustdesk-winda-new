@@ -2309,15 +2309,28 @@ async fn secure_tcp_impl(conn: &mut Stream, key: &str, log_on_success: bool) -> 
     key_exchange(conn, key, log_on_success).await.map(|_| ())
 }
 
+/// 支持这条握手的服务端是在连上 TCP 后**立刻**主动发 KeyExchange 的，所以等它只需要一个很短的宽限期。
+/// 这里不能沿用 READ_TIMEOUT(18s)：自建/旧版服务端根本没有这条握手 —— 本项目在用的 rustdesk-server
+/// 1.1.x 里完全没有 KeyExchange 的代码路径，它只会在收到请求后直接回 PunchHole*。于是每条连接都要先
+/// 卡满 18 秒再失败，症状就是 `Failed to secure tcp: deadline has elapsed`；而勾上 WebSocket 反而正常，
+/// 因为 wss 已经是加密传输，`secure_tcp_impl` 在上面就直接返回了。
+const KX_FIRST_MSG_TIMEOUT_MS: u64 = 3_000;
+
 /// The server's key exchange on `conn`. `Ok(true)` once the stream is encrypted. `Ok(false)`
-/// when the server sent something else first, nothing parseable, or closed: `secure_tcp`
-/// tolerates that for servers from before the exchange, `secure_tcp_required` does not.
+/// when the server sent something else first, nothing parseable, closed, or never sends one at all:
+/// `secure_tcp` tolerates that for servers from before the exchange, `secure_tcp_required` does not.
 async fn key_exchange(conn: &mut Stream, key: &str, log_on_success: bool) -> ResultType<bool> {
     let rs_pk = get_rs_pk(key);
     let Some(rs_pk) = rs_pk else {
         bail!("Handshake failed: invalid public key from rendezvous server");
     };
-    match timeout(READ_TIMEOUT, conn.next()).await? {
+    // 迟迟等不到第一条消息，和"服务器先发了别的/连接已经关了"是同一种情况：这台服务器没有这层握手，
+    // 按旧版明文路径继续即可，不是错误（端到端加密在两个客户端之间，与这里无关）。
+    let first = match timeout(KX_FIRST_MSG_TIMEOUT_MS, conn.next()).await {
+        Ok(msg) => msg,
+        Err(_elapsed) => None,
+    };
+    match first {
         Some(Ok(bytes)) => {
             if let Ok(msg_in) = RendezvousMessage::parse_from_bytes(&bytes) {
                 match msg_in.union {
@@ -3433,6 +3446,36 @@ mod tests {
         let mut conn = connect(&host).await;
         secure_tcp(&mut conn, &key).await.unwrap();
         assert!(!conn.is_secured());
+    }
+
+    /// 本项目在用的 rustdesk-server 1.1.x 里根本没有 KeyExchange 这条代码路径：TCP 连上之后它
+    /// 什么都不会发，只等请求。那种服务器必须被当成"没有这层握手"继续明文走，而不是把等待
+    /// 拖到 READ_TIMEOUT(18s) 之后报 `Failed to secure tcp: deadline has elapsed`（真实故障：
+    /// 局域网两台客户端不开 WebSocket 就连不上）。
+    #[tokio::test]
+    async fn test_secure_tcp_tolerates_a_server_that_never_sends_the_exchange() {
+        let (key, _) = server_key();
+        // 接住连接但不发任何东西，也不主动断开 —— 就是 1.1.x hbbs 的行为。
+        let serve = |mut s: hbb_common::tcp::FramedStream| async move {
+            let _ = s.next_timeout(30_000).await;
+        };
+
+        // 明文那条路：不报错，而且不能等满 18 秒。
+        let host = rendezvous_stub(serve).await;
+        let mut conn = connect(&host).await;
+        let started = Instant::now();
+        secure_tcp(&mut conn, &key).await.unwrap();
+        assert!(!conn.is_secured());
+        let waited = started.elapsed();
+        assert!(
+            waited < Duration::from_secs(10),
+            "这台服务器不做握手，等一小段时间就该继续，不该等满 READ_TIMEOUT，实际等了 {waited:?}"
+        );
+
+        // WebRTC 那条路保持严格：不能把 offer 明文发出去，它会自己降级成普通打洞。
+        let host = rendezvous_stub(serve).await;
+        let mut conn = connect(&host).await;
+        assert!(secure_tcp_required(&mut conn, &key).await.is_err());
     }
 
     #[tokio::test]
